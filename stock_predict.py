@@ -12,6 +12,14 @@ from sklearn.preprocessing import MinMaxScaler
 import plotly.graph_objs as go
 from plotly.subplots import make_subplots
 
+from security_utils import (
+    REQUEST_TIMEOUT,
+    build_yahoo_news_url,
+    format_headline_html,
+    is_safe_url,
+    validate_ticker,
+)
+
 # ----------------------
 # Page Configuration
 # ----------------------
@@ -138,17 +146,25 @@ class StockDataProcessor:
     def get_sentiment(self):
         # NOTE: This is for display only. Not safe for historical training without back-filled data.
         analyzer = SentimentIntensityAnalyzer()
-        news_url = f"https://in.finance.yahoo.com/quote/{self.ticker}/news?p={self.ticker}"
+        try:
+            news_url = build_yahoo_news_url(self.ticker)
+        except ValueError:
+            return [], 0
         sentiments = []
         try:
-            response = requests.get(news_url)
+            response = requests.get(news_url, timeout=REQUEST_TIMEOUT)
+            response.raise_for_status()
+            if not is_safe_url(response.url):
+                return [], 0
             soup = BeautifulSoup(response.text, "html.parser")
             headlines = soup.find_all("h3")[:10]  # First 10 headlines
             for item in headlines:
-                text = item.text
+                text = item.get_text(" ", strip=True)
+                if not text:
+                    continue
                 score = analyzer.polarity_scores(text)['compound']
                 sentiments.append((text, score))
-        except Exception as e:
+        except Exception:
             return [], 0
             
         avg_score = np.mean([s[1] for s in sentiments]) if sentiments else 0
@@ -157,8 +173,15 @@ class StockDataProcessor:
 # ----------------------
 # Main App Logic
 # ----------------------
+# Safe: static markup only, no user or external input.
 st.markdown('<div class="main-header">ProTrade AI</div>', unsafe_allow_html=True)
 st.markdown('<div class="sub-header">Advanced Technical Analysis & LSTM Forecasting</div>', unsafe_allow_html=True)
+
+validated_ticker = validate_ticker(ticker)
+if validated_ticker is None:
+    st.error("Invalid ticker symbol. Use 1-15 characters: letters, digits, '.', '-', or '^'.")
+    st.stop()
+ticker = validated_ticker
 
 processor = StockDataProcessor(ticker, period)
 data = processor.fetch_data()
@@ -340,8 +363,8 @@ with tab_news:
         
         st.markdown("### Top Headlines")
         for text, score in sentiments:
-            color = "#00ADB5" if score > 0.05 else "#FF2E63" if score < -0.05 else "#A0A0A0"
-            st.markdown(f"<span style='color:{color}; font-weight:bold'>[{score:.2f}]</span> {text}", unsafe_allow_html=True)
+            # Escaped via html.escape(..., quote=True) inside format_headline_html()
+            st.markdown(format_headline_html(text, score), unsafe_allow_html=True)
             st.divider()
     else:
         st.warning("Could not fetch news at this time.")
